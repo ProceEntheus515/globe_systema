@@ -17,6 +17,8 @@ export default function App() {
   // Sistema de Correlación (Arcos de Tráfico)
   const [arcsData, setArcsData] = useState([]);
   const [isAutoRotateEnabled, setIsAutoRotateEnabled] = useState(true);
+  const lastHexClickTimestampRef = useRef(0);
+  const hasWarnedMissingMaterialRef = useRef(false);
 
   // Cargar Topología de Fronteras y Centrar Cámara
   useEffect(() => {
@@ -51,10 +53,17 @@ export default function App() {
           globeRef.current.pointOfView({ lat: -34.6192, lng: -58.4244, altitude: 1.8 }, 2500);
           
           // Globo Base Sólido (Abismo oscuro)
-          const mat = globeRef.current.globeMaterial();
-          mat.color.set('#000b18');
-          mat.wireframe = false;       // Quitamos la grilla triangular sucia de la malla base
-          mat.transparent = false;     // Sólido para no ver la grilla del lado opuesto de la tierra
+          if (typeof globeRef.current.globeMaterial === 'function') {
+            const globeMaterial = globeRef.current.globeMaterial();
+            if (globeMaterial && globeMaterial.color) {
+              globeMaterial.color.set('#000b18');
+              globeMaterial.wireframe = false;       // Quitamos la grilla triangular sucia de la malla base
+              globeMaterial.transparent = false;     // Sólido para no ver la grilla del lado opuesto de la tierra
+            }
+          } else if (!hasWarnedMissingMaterialRef.current) {
+            hasWarnedMissingMaterialRef.current = true;
+            console.warn('globeMaterial no está disponible en la instancia actual de react-globe.gl');
+          }
         }
       })
       .catch(err => console.warn("Error cargando GeoJSON (normal tras muchos hot-reloads):", err));
@@ -77,10 +86,15 @@ export default function App() {
     const HOME_LAT = -34.61921225901732; // Base de Monitoreo Central (SOC en BsAs)
     const HOME_LNG = -58.424454035690246;
 
-    // Optimizando para 60 FPS: El intervalo ahora es de 1000ms (1 render completo por segundo en vez de dos).
+    const ENDPOINTS_PER_TICK = 8;
+    const ARCS_PER_TICK = 1;
+    const MAX_ACTIVE_HEX_CELLS = 220;
+    const MAX_ARCS_HISTORY = 40;
+
+    // Carga moderada para reducir trabajo en cada frame del renderer.
     const interval = setInterval(() => {
-      // 1. Destinos de DNS (16 destinos por segundo mantienen el ratio de ~1000 logs/min)
-      const newEndpoints = Array.from({ length: 16 }).map(() => {
+      // 1. Destinos de DNS
+      const newEndpoints = Array.from({ length: ENDPOINTS_PER_TICK }).map(() => {
         const center = LAND_CENTERS[Math.floor(Math.random() * LAND_CENTERS.length)];
         // Esparcimiento con desviación
         return {
@@ -90,13 +104,15 @@ export default function App() {
       });
 
       // 2. Trazado Periférico (Líneas Ultra Finas y Elegantes)
-      const newArcs = newEndpoints.slice(0, 3).map(dest => ({
+      const newArcs = newEndpoints.slice(0, ARCS_PER_TICK).map(dest => ({
         startLat: HOME_LAT,
         startLng: HOME_LNG,
         endLat: dest.lat,
         endLng: dest.lng,
-        // Gradiente limpio: Semi transparente en casa, a Cyan puro en destino
-        color: ['rgba(0, 255, 255, 0.05)', 'rgba(0, 255, 255, 1)']
+        // Color uniforme amarillo fuerte en todo el trayecto.
+        colorOuter: '#FFD000',
+        colorInner: '#FFD000',
+        dashStart: Math.random() * 1.2
       }));
 
       // Sistema de Diccionario Acumulativo (Con decaimiento de zonas frías)
@@ -129,12 +145,37 @@ export default function App() {
         }
       });
       
-      // Enviamos TODO el historial acumulado. Sin borrar ni decaer NADA.
-      setHexData(Object.values(heatmapGrid.current));
+      // Limitamos la cantidad máxima de celdas activas para estabilizar FPS.
+      const heatmapCells = Object.values(heatmapGrid.current);
+      if (heatmapCells.length > MAX_ACTIVE_HEX_CELLS) {
+        heatmapCells.sort((a, b) => b.weight - a.weight);
+        setHexData(heatmapCells.slice(0, MAX_ACTIVE_HEX_CELLS));
+      } else {
+        setHexData(heatmapCells);
+      }
       
-      // Bajamos el límite máximo simultáneo de la RAM de GPU para quitar stress de renderizado
-      setArcsData(prev => [...prev.slice(-80), ...newArcs]);
-    }, 1000);
+      // Doble capa sutil: estela suave + núcleo, sin cabeza sobredimensionada.
+      const meteorArcs = newArcs.flatMap(arc => {
+        const outerArc = {
+          ...arc,
+          color: arc.colorOuter,
+          stroke: 0.14,
+          dashLength: 0.26
+        };
+
+        const innerArc = {
+          ...arc,
+          color: arc.colorInner,
+          stroke: 0.09,
+          dashLength: 0.2
+        };
+
+        return [outerArc, innerArc];
+      });
+
+      // Historial corto de arcos para reducir presión de render en GPU/CPU.
+      setArcsData(prev => [...prev.slice(-MAX_ARCS_HISTORY), ...meteorArcs]);
+    }, 1200);
 
     return () => clearInterval(interval);
   }, []);
@@ -147,6 +188,12 @@ export default function App() {
       globeRef.current.controls().autoRotateSpeed = 0.5; // Muy lento para no marear
     }
   }, [isAutoRotateEnabled]);
+
+  const shouldIgnoreImmediateClear = () => {
+    const elapsedSinceHexClick = Date.now() - lastHexClickTimestampRef.current;
+    // Evita que el click del globo/polígono limpie el estado justo después del click del hexágono
+    return elapsedSinceHexClick < 180;
+  };
 
   return (
     <div style={{ width: '100vw', height: '100vh', margin: 0, padding: 0, backgroundColor: '#000010' }}>
@@ -224,7 +271,10 @@ export default function App() {
         polygonCapColor={() => 'rgba(0, 10, 20, 0.7)'}
         polygonSideColor={() => 'rgba(0, 50, 100, 0.1)'}
         polygonStrokeColor={() => 'rgba(0, 100, 255, 0.8)'}
-        onPolygonClick={() => setSelectedHex(null)}
+        onPolygonClick={() => {
+          if (shouldIgnoreImmediateClear()) return;
+          setSelectedHex(null);
+        }}
         
         // 2. CAPA AGRUPADA (HEXBINS): resolution=2 = hexagonos mas grandes, MAS area de click
         hexBinPointsData={hexData}
@@ -235,21 +285,14 @@ export default function App() {
         // --- TRANSCICIÓN TERMOGRÁFICA Y EFECTO ALARMA (PULSO) ---
         hexTopColor={d => {
           const w = d.sumWeight;
-          if (w >= 190) {
-            // Efecto Radar: Al alcanzar masa crítica roja, entra en pulso intermitente por segundo
-            const isBlink = Math.floor(Date.now() / 1000) % 2 === 0;
-            return isBlink ? '#ff0033' : '#ffcccc'; // Rojo Intenso brillante -> Blanco Incandescente
-          }
+          if (w >= 190) return '#ff0033'; // Rojo crítico fijo para reducir cálculos por frame
           if (w >= 100) return '#ff8800'; // Naranja de Alerta
           if (w >= 50) return '#ffff00';  // Amarillo Elevado
           return 'rgba(0, 255, 120, 0.7)'; // Verde base que decaerá rápido
         }}
         hexSideColor={d => {
           const w = d.sumWeight;
-          if (w >= 190) {
-            const isBlink = Math.floor(Date.now() / 1000) % 2 === 0;
-            return isBlink ? 'rgba(255, 0, 50, 0.6)' : 'rgba(255, 0, 50, 0.2)';
-          }
+          if (w >= 190) return 'rgba(255, 0, 50, 0.4)';
           if (w >= 100) return 'rgba(255, 136, 0, 0.3)';
           if (w >= 50) return 'rgba(255, 255, 0, 0.2)';
           return 'rgba(0, 255, 120, 0.1)';
@@ -260,13 +303,19 @@ export default function App() {
         hexTransitionDuration={0}
         
         // CLICK: Activa el Holograma Arm+Box
-        onHexBinClick={(hex) => setSelectedHex({
-          lat: hex.points[0].lat,
-          lng: hex.points[0].lng,
-          weight: hex.sumWeight,
-          id: Date.now()
-        })}
-        onGlobeClick={() => setSelectedHex(null)}
+        onHexBinClick={(hex) => {
+          lastHexClickTimestampRef.current = Date.now();
+          setSelectedHex({
+            lat: hex.points[0].lat,
+            lng: hex.points[0].lng,
+            weight: hex.sumWeight,
+            id: Date.now()
+          });
+        }}
+        onGlobeClick={() => {
+          if (shouldIgnoreImmediateClear()) return;
+          setSelectedHex(null);
+        }}
 
         // 4. CAPA HTML TÁCTICA (Brazo + Tooltip Animado)
         htmlElementsData={selectedHex ? [selectedHex] : []}
@@ -297,13 +346,13 @@ export default function App() {
         // 3. CAPA CORRELACIONAL (LÍNEAS ULTRA FINAS)
         arcsData={arcsData}
         arcColor="color"
-        arcStroke={0.15} // Restablecemos grosor ultra-elegante
+        arcStroke="stroke"
         
-        // --- EFECTO MÍNIMO ---
-        arcDashLength={0.15}  // Segmento corto, puro y fino
-        arcDashGap={2}
-        arcDashInitialGap={() => 0.0}
-        arcDashAnimateTime={3000}
+        // --- EFECTO METEORITO ---
+        arcDashLength="dashLength"
+        arcDashGap={1.4}
+        arcDashInitialGap="dashStart"
+        arcDashAnimateTime={4800} // Más rápido que antes
         
         // Parábola elegante
         arcAltitudeAutoScale={0.25}
