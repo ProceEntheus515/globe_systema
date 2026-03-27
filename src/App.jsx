@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import Globe from 'react-globe.gl';
 import HolographicMap2D from './components/HolographicMap2D';
 import ViewModeSwitch from './components/ViewModeSwitch';
 import './App.css';
@@ -123,14 +122,40 @@ export default function App() {
   const heatmapGrid = useRef({});
   const arcSequenceRef = useRef(0);
   const lastHexClickTimestampRef = useRef(0);
-  const hasWarnedMissingMaterialRef = useRef(false);
 
   const [countries, setCountries] = useState({ features: [] });
   const [selectedHex, setSelectedHex] = useState(null);
   const [hexData, setHexData] = useState([]);
   const [arcsData, setArcsData] = useState([]);
+  const [GlobeComponent, setGlobeComponent] = useState(null);
   const [isAutoRotateEnabled, setIsAutoRotateEnabled] = useState(true);
   const [viewMode, setViewMode] = useState('globe3d');
+
+  useEffect(() => {
+    let isMounted = true;
+
+    const loadGlobeWithTimerCompatibility = async () => {
+      const threeModule = await import('three');
+      if (threeModule?.Timer) {
+        // Compatibilidad explícita: exponemos un namespace global que mapea Clock -> Timer.
+        const threeCompatNamespace = { ...threeModule, Clock: threeModule.Timer };
+        threeCompatNamespace.THREE = threeCompatNamespace;
+        globalThis.THREE = threeCompatNamespace;
+      }
+
+      const globeModule = await import('react-globe.gl');
+      if (!isMounted) return;
+      setGlobeComponent(() => globeModule.default);
+    };
+
+    loadGlobeWithTimerCompatibility().catch((error) => {
+      console.error('No se pudo cargar react-globe.gl con compatibilidad Timer:', error);
+    });
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!document.getElementById('cyber-styles')) {
@@ -164,10 +189,6 @@ export default function App() {
         globeRef.current.pointOfView({ lat: -34.6192, lng: -58.4244, altitude: 1.8 }, 2500);
 
         if (typeof globeRef.current.globeMaterial !== 'function') {
-          if (!hasWarnedMissingMaterialRef.current) {
-            hasWarnedMissingMaterialRef.current = true;
-            console.warn('globeMaterial no está disponible en la instancia actual de react-globe.gl');
-          }
           return;
         }
 
@@ -313,7 +334,8 @@ export default function App() {
       </div>
 
       <div className={`scene-layer ${viewMode === 'globe3d' ? 'is-visible' : 'is-hidden'}`}>
-        <Globe
+        {GlobeComponent ? (
+          <GlobeComponent
           ref={globeRef}
           ringsData={[HOME_COORDINATE]}
           ringColor={() => '#00ff88'}
@@ -388,7 +410,8 @@ export default function App() {
           arcDashInitialGap="dashStart"
           arcDashAnimateTime={4800}
           arcAltitude="altitude"
-        />
+          />
+        ) : null}
       </div>
 
       <div className={`scene-layer ${viewMode === 'map2d' ? 'is-visible' : 'is-hidden'}`}>
