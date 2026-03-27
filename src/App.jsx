@@ -259,7 +259,6 @@ export default function App() {
           ringPropagationSpeed={1}
           ringRepeatPeriod={800}
           globeImageUrl="//unpkg.com/three-globe/example/img/earth-night.jpg"
-          backgroundImageUrl="//unpkg.com/three-globe/example/img/night-sky.png"
           showGraticules={true}
           polygonsData={countries.features}
           polygonAltitude={0.001}
