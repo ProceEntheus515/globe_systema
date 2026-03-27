@@ -1,161 +1,42 @@
 import React, { useEffect, useRef, useState } from 'react';
+import Globe from 'react-globe.gl';
 import HolographicMap2D from './components/HolographicMap2D';
+import GlobeErrorBoundary from './components/GlobeErrorBoundary';
 import ViewModeSwitch from './components/ViewModeSwitch';
+import { buildDnsTick, DNS_ENGINE_DEFAULTS, HOME_RESOLVER_COORDINATE } from './data/dnsRouteEngine';
 import './App.css';
 
-const HOME_COORDINATE = { lat: -34.61921225901732, lng: -58.424454035690246 };
-const LAND_CENTERS = [
-  { lat: 39.8, lng: -98.5 },
-  { lat: 51.0, lng: 10.0 },
-  { lat: 35.8, lng: 104.1 },
-  { lat: -23.5, lng: -46.6 },
-  { lat: 20.5, lng: 78.9 },
-  { lat: 35.6, lng: 139.6 },
-  { lat: -25.2, lng: 133.7 },
-  { lat: -34.6, lng: -58.3 }
-];
-
 const DATA_ENGINE_CONFIG = {
-  ENDPOINTS_PER_TICK: 8,
-  ARCS_PER_TICK: 1,
+  EVENTS_PER_TICK: DNS_ENGINE_DEFAULTS.eventsPerTick,
   MAX_ACTIVE_HEX_CELLS: 220,
-  MAX_ARCS_HISTORY: 18,
-  TICK_MS: 1200,
-  ARC_TTL_MS: 5200
+  MAX_ACTIVE_ROUTES: DNS_ENGINE_DEFAULTS.maxActiveRoutes,
+  DEDUPE_WINDOW_MS: DNS_ENGINE_DEFAULTS.dedupeWindowMs,
+  TICK_MS: 1200
 };
-
-const createEndpointNearCenter = () => {
-  const center = LAND_CENTERS[Math.floor(Math.random() * LAND_CENTERS.length)];
-  return {
-    lat: center.lat + (Math.random() - 0.5) * 6,
-    lng: center.lng + (Math.random() - 0.5) * 8
-  };
-};
-
-const isNearAnyLandCenter = (point) =>
-  LAND_CENTERS.some((center) => {
-    const latDistance = Math.abs(point.lat - center.lat);
-    const lngDistance = Math.abs(point.lng - center.lng);
-    return latDistance <= 5 && lngDistance <= 7;
-  });
-
-const calculateArcAltitude = ({ startLat, startLng, endLat, endLng }) => {
-  const latDistance = Math.abs(endLat - startLat);
-  const lngDistance = Math.abs(endLng - startLng);
-  const normalizedDistance = Math.min((latDistance + lngDistance) / 220, 1);
-  return 0.3 + normalizedDistance * 0.22;
-};
-
-const buildArcSegment = ({ startPoint, endPoint, arcId, createdAt }) => ({
-  arcId,
-  createdAt,
-  expiresAt: createdAt + DATA_ENGINE_CONFIG.ARC_TTL_MS,
-  startLat: startPoint.lat,
-  startLng: startPoint.lng,
-  endLat: endPoint.lat,
-  endLng: endPoint.lng,
-  altitude: calculateArcAltitude({
-    startLat: startPoint.lat,
-    startLng: startPoint.lng,
-    endLat: endPoint.lat,
-    endLng: endPoint.lng
-  }),
-  colorOuter: '#FFD000',
-  colorInner: '#FFD000',
-  dashStart: 0
-});
-
-const shouldRouteViaPacific = (destination) => destination.lng >= 70 && destination.lat >= 5;
-
-const buildMockArcs = ({ endpoints, getNextArcId }) => {
-  const createdAt = Date.now();
-  return endpoints.slice(0, DATA_ENGINE_CONFIG.ARCS_PER_TICK).flatMap((destination) => {
-    if (!shouldRouteViaPacific(destination)) {
-      return [
-        buildArcSegment({
-          startPoint: HOME_COORDINATE,
-          endPoint: destination,
-          arcId: getNextArcId(),
-          createdAt
-        })
-      ];
-    }
-
-    const pacificWaypoint = { lat: -26, lng: -150 };
-    return [
-      buildArcSegment({
-        startPoint: HOME_COORDINATE,
-        endPoint: pacificWaypoint,
-        arcId: getNextArcId(),
-        createdAt
-      }),
-      buildArcSegment({
-        startPoint: pacificWaypoint,
-        endPoint: destination,
-        arcId: getNextArcId(),
-        createdAt
-      })
-    ];
-  });
-};
-
-const toMeteorLayers = (arcs) =>
-  arcs.flatMap((arc) => [
-    {
-      ...arc,
-      arcLayerId: `${arc.arcId}-outer`,
-      color: arc.colorOuter,
-      stroke: 0.14,
-      dashLength: 0.26
-    },
-    {
-      ...arc,
-      arcLayerId: `${arc.arcId}-inner`,
-      color: arc.colorInner,
-      stroke: 0.09,
-      dashLength: 0.2
-    }
-  ]);
+const SCENE_TRANSITION_MS = 260;
 
 export default function App() {
   const globeRef = useRef();
   const heatmapGrid = useRef({});
-  const arcSequenceRef = useRef(0);
+  const dnsSequenceRef = useRef(0);
+  const routeCacheRef = useRef([]);
   const lastHexClickTimestampRef = useRef(0);
 
   const [countries, setCountries] = useState({ features: [] });
   const [selectedHex, setSelectedHex] = useState(null);
   const [hexData, setHexData] = useState([]);
   const [arcsData, setArcsData] = useState([]);
-  const [GlobeComponent, setGlobeComponent] = useState(null);
+  const [dnsAuditMetrics, setDnsAuditMetrics] = useState({
+    generatedEvents: 0,
+    incomingRoutes: 0,
+    uniqueRoutes: 0,
+    dedupedRoutes: 0,
+    expiredRoutes: 0
+  });
   const [isAutoRotateEnabled, setIsAutoRotateEnabled] = useState(true);
   const [viewMode, setViewMode] = useState('globe3d');
-
-  useEffect(() => {
-    let isMounted = true;
-
-    const loadGlobeWithTimerCompatibility = async () => {
-      const threeModule = await import('three');
-      if (threeModule?.Timer) {
-        // Compatibilidad explícita: exponemos un namespace global que mapea Clock -> Timer.
-        const threeCompatNamespace = { ...threeModule, Clock: threeModule.Timer };
-        threeCompatNamespace.THREE = threeCompatNamespace;
-        globalThis.THREE = threeCompatNamespace;
-      }
-
-      const globeModule = await import('react-globe.gl');
-      if (!isMounted) return;
-      setGlobeComponent(() => globeModule.default);
-    };
-
-    loadGlobeWithTimerCompatibility().catch((error) => {
-      console.error('No se pudo cargar react-globe.gl con compatibilidad Timer:', error);
-    });
-
-    return () => {
-      isMounted = false;
-    };
-  }, []);
+  const [mountedScenes, setMountedScenes] = useState({ globe3d: true, map2d: false });
+  const [globeInstanceKey, setGlobeInstanceKey] = useState(0);
 
   useEffect(() => {
     if (!document.getElementById('cyber-styles')) {
@@ -179,14 +60,35 @@ export default function App() {
       document.head.appendChild(style);
     }
 
-    fetch(
+    const DATASET_URLS = [
+      'https://raw.githubusercontent.com/vasturiano/react-globe.gl/master/example/datasets/ne_50m_admin_0_countries.geojson',
       'https://raw.githubusercontent.com/vasturiano/react-globe.gl/master/example/datasets/ne_110m_admin_0_countries.geojson'
-    )
-      .then((res) => res.json())
+    ];
+
+    const fetchCountriesGeoJson = async () => {
+      let lastError = null;
+      for (const datasetUrl of DATASET_URLS) {
+        try {
+          const response = await fetch(datasetUrl);
+          if (!response.ok) {
+            throw new Error(`No se pudo cargar ${datasetUrl}: ${response.status}`);
+          }
+          return await response.json();
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      throw lastError || new Error('No se pudo cargar ningún dataset de países');
+    };
+
+    fetchCountriesGeoJson()
       .then((data) => {
         setCountries(data);
         if (!globeRef.current) return;
-        globeRef.current.pointOfView({ lat: -34.6192, lng: -58.4244, altitude: 1.8 }, 2500);
+        globeRef.current.pointOfView(
+          { lat: HOME_RESOLVER_COORDINATE.lat, lng: HOME_RESOLVER_COORDINATE.lng, altitude: 1.8 },
+          2500
+        );
 
         if (typeof globeRef.current.globeMaterial !== 'function') {
           return;
@@ -203,24 +105,28 @@ export default function App() {
 
   useEffect(() => {
     const intervalId = setInterval(() => {
-      const endpoints = Array.from({ length: DATA_ENGINE_CONFIG.ENDPOINTS_PER_TICK }).map(() => {
-        const candidate = createEndpointNearCenter();
-        if (isNearAnyLandCenter(candidate)) return candidate;
-        return LAND_CENTERS[Math.floor(Math.random() * LAND_CENTERS.length)];
+      const now = Date.now();
+      const tickResult = buildDnsTick({
+        now,
+        previousRoutes: routeCacheRef.current,
+        sequence: dnsSequenceRef.current,
+        config: {
+          eventsPerTick: DATA_ENGINE_CONFIG.EVENTS_PER_TICK,
+          dedupeWindowMs: DATA_ENGINE_CONFIG.DEDUPE_WINDOW_MS,
+          maxActiveRoutes: DATA_ENGINE_CONFIG.MAX_ACTIVE_ROUTES
+        }
       });
+      dnsSequenceRef.current = tickResult.nextSequence;
+      routeCacheRef.current = tickResult.activeRoutes;
+      setArcsData(tickResult.renderRoutes);
+      setDnsAuditMetrics(tickResult.metrics);
 
-      const getNextArcId = () => {
-        arcSequenceRef.current += 1;
-        return `arc-${arcSequenceRef.current}`;
-      };
-      const arcSegments = buildMockArcs({ endpoints, getNextArcId });
-
-      endpoints.forEach((point) => {
+      tickResult.destinationPoints.forEach((point) => {
         const gridKey = `${Math.round(point.lat / 2) * 2}_${Math.round(point.lng / 2) * 2}`;
         if (!heatmapGrid.current[gridKey]) {
-          heatmapGrid.current[gridKey] = { lat: point.lat, lng: point.lng, weight: 15 };
+          heatmapGrid.current[gridKey] = { lat: point.lat, lng: point.lng, weight: point.weight };
         } else {
-          heatmapGrid.current[gridKey].weight += 10;
+          heatmapGrid.current[gridKey].weight += point.weight;
         }
       });
 
@@ -243,24 +149,29 @@ export default function App() {
       } else {
         setHexData(activeCells);
       }
-
-      const layeredArcs = toMeteorLayers(arcSegments);
-      setArcsData((previousArcs) => {
-        const now = Date.now();
-        const aliveArcs = previousArcs.filter((arc) => !arc.expiresAt || arc.expiresAt > now);
-        return [...aliveArcs.slice(-DATA_ENGINE_CONFIG.MAX_ARCS_HISTORY), ...layeredArcs];
-      });
     }, DATA_ENGINE_CONFIG.TICK_MS);
 
     return () => clearInterval(intervalId);
   }, []);
 
   useEffect(() => {
+    setMountedScenes((previousScenes) => ({ ...previousScenes, [viewMode]: true }));
+    const hiddenScene = viewMode === 'globe3d' ? 'map2d' : 'globe3d';
+    const unmountTimerId = setTimeout(() => {
+      setMountedScenes((previousScenes) => ({ ...previousScenes, [hiddenScene]: false }));
+    }, SCENE_TRANSITION_MS + 40);
+    if (viewMode === 'globe3d') {
+      setGlobeInstanceKey((previousKey) => previousKey + 1);
+    }
+    return () => clearTimeout(unmountTimerId);
+  }, [viewMode]);
+
+  useEffect(() => {
     if (!globeRef.current) return;
     const controls = globeRef.current.controls();
     controls.autoRotate = isAutoRotateEnabled;
     controls.autoRotateSpeed = 0.5;
-  }, [isAutoRotateEnabled]);
+  }, [isAutoRotateEnabled, globeInstanceKey]);
 
   const shouldIgnoreImmediateClear = () => Date.now() - lastHexClickTimestampRef.current < 180;
 
@@ -285,7 +196,10 @@ export default function App() {
         <h2>CRO GLOBAL THREAT INTELLIGENCE</h2>
         <span className="hud-live">[LIVE]</span> LOGS INGRESANDO: ~1000/min
         <br />
-        CORRELACIONES A-APT ACTIVAS: {arcsData.length}
+        RUTAS DNS ACTIVAS (UNICAS): {arcsData.length}
+        <br />
+        EVENTOS/TICK: {dnsAuditMetrics.generatedEvents} | DEDUPE: {dnsAuditMetrics.dedupedRoutes} | EXPIRADAS:{' '}
+        {dnsAuditMetrics.expiredRoutes}
         <br />
         ESTADO DE SERVIDORES: <span className="hud-server-ok">OPERATIVO</span>
 
@@ -333,11 +247,13 @@ export default function App() {
         </div>
       </div>
 
-      <div className={`scene-layer ${viewMode === 'globe3d' ? 'is-visible' : 'is-hidden'}`}>
-        {GlobeComponent ? (
-          <GlobeComponent
+      {mountedScenes.globe3d ? (
+        <div className={`scene-layer ${viewMode === 'globe3d' ? 'is-visible' : 'is-hidden'}`}>
+          <GlobeErrorBoundary key={`boundary-${globeInstanceKey}`}>
+            <Globe
+          key={`globe-${globeInstanceKey}`}
           ref={globeRef}
-          ringsData={[HOME_COORDINATE]}
+          ringsData={[HOME_RESOLVER_COORDINATE]}
           ringColor={() => '#00ff88'}
           ringMaxRadius={2}
           ringPropagationSpeed={1}
@@ -408,22 +324,25 @@ export default function App() {
           arcDashLength="dashLength"
           arcDashGap={1.4}
           arcDashInitialGap="dashStart"
-          arcDashAnimateTime={4800}
+          arcDashAnimateTime={1000}
           arcAltitude="altitude"
-          />
-        ) : null}
-      </div>
+            />
+          </GlobeErrorBoundary>
+        </div>
+      ) : null}
 
-      <div className={`scene-layer ${viewMode === 'map2d' ? 'is-visible' : 'is-hidden'}`}>
-        <HolographicMap2D
+      {mountedScenes.map2d ? (
+        <div className={`scene-layer ${viewMode === 'map2d' ? 'is-visible' : 'is-hidden'}`}>
+          <HolographicMap2D
           countries={countries}
           arcsData={arcsData}
           hexData={hexData}
           selectedHex={selectedHex}
           onHexSelect={handleHexSelect}
           onBackgroundClick={clearSelectedHex}
-        />
-      </div>
+          />
+        </div>
+      ) : null}
     </div>
   );
 }
