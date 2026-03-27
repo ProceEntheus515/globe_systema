@@ -93,27 +93,72 @@ export default function App() {
 
     // Carga moderada para reducir trabajo en cada frame del renderer.
     const interval = setInterval(() => {
+      const calculateArcAltitude = ({ startLat, startLng, endLat, endLng }) => {
+        // Altura reforzada: incluso rutas cortas vuelan alto para evitar trayectorias "rasantes".
+        const latDistance = Math.abs(endLat - startLat);
+        const lngDistance = Math.abs(endLng - startLng);
+        const normalizedDistance = Math.min((latDistance + lngDistance) / 220, 1);
+        return 0.3 + normalizedDistance * 0.22; // rango: 0.30 - 0.52
+      };
+
       // 1. Destinos de DNS
-      const newEndpoints = Array.from({ length: ENDPOINTS_PER_TICK }).map(() => {
+      const createEndpointNearCenter = () => {
         const center = LAND_CENTERS[Math.floor(Math.random() * LAND_CENTERS.length)];
-        // Esparcimiento con desviación
+        // Desviación controlada para mantener los destinos dentro de regiones terrestres del mock.
         return {
-          lat: center.lat + (Math.random() - 0.5) * 15,
-          lng: center.lng + (Math.random() - 0.5) * 20
+          lat: center.lat + (Math.random() - 0.5) * 6,
+          lng: center.lng + (Math.random() - 0.5) * 8
         };
+      };
+
+      const isNearAnyLandCenter = (point) => {
+        return LAND_CENTERS.some(center => {
+          const latDistance = Math.abs(point.lat - center.lat);
+          const lngDistance = Math.abs(point.lng - center.lng);
+          return latDistance <= 5 && lngDistance <= 7;
+        });
+      };
+
+      const newEndpoints = Array.from({ length: ENDPOINTS_PER_TICK }).map(() => {
+        const candidate = createEndpointNearCenter();
+        if (isNearAnyLandCenter(candidate)) return candidate;
+        // Fallback seguro: centro exacto, nunca cae en mar por desvío excesivo.
+        return LAND_CENTERS[Math.floor(Math.random() * LAND_CENTERS.length)];
       });
 
-      // 2. Trazado Periférico (Líneas Ultra Finas y Elegantes)
-      const newArcs = newEndpoints.slice(0, ARCS_PER_TICK).map(dest => ({
-        startLat: HOME_LAT,
-        startLng: HOME_LNG,
-        endLat: dest.lat,
-        endLng: dest.lng,
+      const buildArc = (startPoint, endPoint) => ({
+        startLat: startPoint.lat,
+        startLng: startPoint.lng,
+        endLat: endPoint.lat,
+        endLng: endPoint.lng,
+        altitude: calculateArcAltitude({
+          startLat: startPoint.lat,
+          startLng: startPoint.lng,
+          endLat: endPoint.lat,
+          endLng: endPoint.lng
+        }),
         // Color uniforme amarillo fuerte en todo el trayecto.
         colorOuter: '#FFD000',
         colorInner: '#FFD000',
-        dashStart: Math.random() * 1.2
-      }));
+        // Todos los mocks nacen desde el origen visual (Buenos Aires), sin fase aleatoria.
+        dashStart: 0
+      });
+
+      const shouldRouteViaPacific = (destination) => destination.lng >= 70 && destination.lat >= 5;
+
+      // 2. Trazado Periférico con routing controlado para Asia (evita corredor Atlántico/África).
+      const newArcs = newEndpoints.slice(0, ARCS_PER_TICK).flatMap(destination => {
+        const homePoint = { lat: HOME_LAT, lng: HOME_LNG };
+        if (!shouldRouteViaPacific(destination)) {
+          return [buildArc(homePoint, destination)];
+        }
+
+        const pacificWaypoint = { lat: -26, lng: -150 };
+        return [
+          buildArc(homePoint, pacificWaypoint),
+          buildArc(pacificWaypoint, destination)
+        ];
+      });
 
       // Sistema de Diccionario Acumulativo (Con decaimiento de zonas frías)
       newEndpoints.forEach(pt => {
@@ -259,7 +304,10 @@ export default function App() {
         ringPropagationSpeed={1} // Onda constante de emisión
         ringRepeatPeriod={800}
 
-        // Entorno Oscuro Espacial y Abismo Océanico (Grilla holográfica activa por Material)
+        // Superficie terrestre opaca para ocultar arcos en la cara trasera.
+        globeImageUrl="//unpkg.com/three-globe/example/img/earth-night.jpg"
+
+        // Entorno oscuro espacial
         backgroundImageUrl="//unpkg.com/three-globe/example/img/night-sky.png"
         
         // --- REJILLA FUTURISTA NATIVA (Sin bugs y súper ligera) ---
@@ -354,8 +402,8 @@ export default function App() {
         arcDashInitialGap="dashStart"
         arcDashAnimateTime={4800} // Más rápido que antes
         
-        // Parábola elegante
-        arcAltitudeAutoScale={0.25}
+        // Altitud fija por arco para evitar trayectorias que aparenten atravesar el globo.
+        arcAltitude="altitude"
       />
     </div>
   );
