@@ -1,184 +1,189 @@
-.counter {
-  font-size: 16px;
-  padding: 5px 10px;
-  border-radius: 5px;
-  color: var(--accent);
-  background: var(--accent-bg);
-  border: 2px solid transparent;
-  transition: border-color 0.3s;
-  margin-bottom: 24px;
-
-  &:hover {
-    border-color: var(--accent-border);
-  }
-  &:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-}
-
-.hero {
+.app-root {
   position: relative;
-
-  .base,
-  .framework,
-  .vite {
-    inset-inline: 0;
-    margin: 0 auto;
-  }
-
-  .base {
-    width: 170px;
-    position: relative;
-    z-index: 0;
-  }
-
-  .framework,
-  .vite {
-    position: absolute;
-  }
-
-  .framework {
-    z-index: 1;
-    top: 34px;
-    height: 28px;
-    transform: perspective(2000px) rotateZ(300deg) rotateX(44deg) rotateY(39deg)
-      scale(1.4);
-  }
-
-  .vite {
-    z-index: 0;
-    top: 107px;
-    height: 26px;
-    width: auto;
-    transform: perspective(2000px) rotateZ(300deg) rotateX(40deg) rotateY(39deg)
-      scale(0.8);
-  }
-}
-
-#center {
-  display: flex;
-  flex-direction: column;
-  gap: 25px;
-  place-content: center;
-  place-items: center;
-  flex-grow: 1;
-
-  @media (max-width: 1024px) {
-    padding: 32px 20px 24px;
-    gap: 18px;
-  }
-}
-
-#next-steps {
-  display: flex;
-  border-top: 1px solid var(--border);
-  text-align: left;
-
-  & > div {
-    flex: 1 1 0;
-    padding: 32px;
-    @media (max-width: 1024px) {
-      padding: 24px 20px;
-    }
-  }
-
-  .icon {
-    margin-bottom: 16px;
-    width: 22px;
-    height: 22px;
-  }
-
-  @media (max-width: 1024px) {
-    flex-direction: column;
-    text-align: center;
-  }
-}
-
-#docs {
-  border-right: 1px solid var(--border);
-
-  @media (max-width: 1024px) {
-    border-right: none;
-    border-bottom: 1px solid var(--border);
-  }
-}
-
-#next-steps ul {
-  list-style: none;
+  width: 100vw;
+  height: 100vh;
+  margin: 0;
   padding: 0;
+  background: #000010;
+  overflow: hidden;
+}
+
+.hud-panel {
+  position: absolute;
+  top: clamp(10px, 2vw, 20px);
+  right: clamp(10px, 2vw, 20px);
+  z-index: 30;
+  color: #00ffcc;
+  font-family: monospace;
+  font-size: clamp(11px, 1vw, 13px);
+  background: transparent;
+  text-align: right;
+}
+
+.hud-live {
+  color: #ff0055;
+}
+
+.hud-server-ok {
+  color: #00ffcc;
+}
+
+.hud-control-row {
+  margin-top: 10px;
   display: flex;
+  justify-content: flex-end;
+  align-items: center;
   gap: 8px;
-  margin: 32px 0 0;
-
-  .logo {
-    height: 18px;
-  }
-
-  a {
-    color: var(--text-h);
-    font-size: 16px;
-    border-radius: 6px;
-    background: var(--social-bg);
-    display: flex;
-    padding: 6px 12px;
-    align-items: center;
-    gap: 8px;
-    text-decoration: none;
-    transition: box-shadow 0.3s;
-
-    &:hover {
-      box-shadow: var(--shadow);
-    }
-    .button-icon {
-      height: 18px;
-      width: 18px;
-    }
-  }
-
-  @media (max-width: 1024px) {
-    margin-top: 20px;
-    flex-wrap: wrap;
-    justify-content: center;
-
-    li {
-      flex: 1 1 calc(50% - 8px);
-    }
-
-    a {
-      width: 100%;
-      justify-content: center;
-      box-sizing: border-box;
-    }
-  }
 }
 
-#spacer {
-  height: 88px;
-  border-top: 1px solid var(--border);
-  @media (max-width: 1024px) {
-    height: 48px;
-  }
+.view-mode-switch {
+  display: inline-flex;
+  border: 1px solid rgba(0, 255, 200, 0.25);
+  border-radius: 999px;
+  overflow: hidden;
+  backdrop-filter: blur(2px);
 }
 
-.ticks {
+.view-mode-switch__option {
+  border: 0;
+  background: rgba(0, 40, 55, 0.55);
+  color: #8bdacf;
+  padding: 5px 12px;
+  font-family: monospace;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.view-mode-switch__option.is-active {
+  background: rgba(0, 255, 180, 0.18);
+  color: #c9fff1;
+}
+
+.scene-layer {
+  position: absolute;
+  inset: 0;
+  transition: opacity 260ms ease;
+}
+
+.scene-layer.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.scene-layer.is-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.map2d-shell {
   position: relative;
   width: 100%;
+  height: 100%;
+  background:
+    radial-gradient(circle at 50% 42%, rgba(0, 40, 90, 0.35), rgba(0, 4, 18, 0.15) 45%, rgba(0, 0, 0, 0.92) 88%),
+    #000010;
+}
 
-  &::before,
-  &::after {
-    content: '';
-    position: absolute;
-    top: -4.5px;
-    border: 5px solid transparent;
-  }
+.map2d-svg {
+  width: 100%;
+  height: 100%;
+}
 
-  &::before {
-    left: 0;
-    border-left-color: var(--border);
+.map2d-graticule {
+  fill: none;
+  stroke: rgba(0, 170, 255, 0.18);
+  stroke-width: 1;
+}
+
+.map2d-country {
+  fill: rgba(0, 18, 40, 0.72);
+  stroke: rgba(0, 130, 255, 0.92);
+  stroke-width: 1;
+}
+
+.map2d-arc {
+  fill: none;
+  stroke-linecap: round;
+  stroke-dashoffset: 100;
+  animation: map2dMeteorFlight 4.8s linear 1;
+  animation-fill-mode: forwards;
+}
+
+.map2d-arc--outer {
+  stroke: rgba(255, 210, 0, 0.3);
+  stroke-dasharray: 26 74;
+}
+
+.map2d-arc--inner {
+  stroke: rgba(255, 220, 40, 0.96);
+  stroke-dasharray: 20 80;
+}
+
+.map2d-arc--head {
+  stroke: rgba(255, 245, 180, 1);
+  stroke-dasharray: 6 94;
+  animation-duration: 4.8s;
+}
+
+.map2d-hotspot {
+  cursor: pointer;
+  stroke: rgba(0, 255, 255, 0.7);
+  stroke-width: 1;
+}
+
+.map2d-hotspot.is-cool {
+  fill: rgba(0, 255, 120, 0.45);
+}
+
+.map2d-hotspot.is-warm {
+  fill: rgba(255, 210, 0, 0.72);
+}
+
+.map2d-hotspot.is-hot {
+  fill: rgba(255, 70, 0, 0.82);
+}
+
+.map2d-selection-ring {
+  fill: none;
+  stroke: rgba(0, 255, 255, 0.85);
+  stroke-width: 2;
+}
+
+.map2d-selection-arm {
+  stroke: rgba(0, 255, 255, 0.85);
+  stroke-width: 1.6;
+}
+
+.map2d-tooltip {
+  position: absolute;
+  transform: translate(14px, -54px);
+  color: #00ffff;
+  font-family: monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  background: rgba(0, 7, 20, 0.88);
+  border: 1px solid #00ffff;
+  border-left: 3px solid #ff0055;
+  padding: 10px 12px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.map2d-tooltip span {
+  color: #ff0055;
+  margin-right: 6px;
+}
+
+@keyframes map2dMeteorFlight {
+  from {
+    stroke-dashoffset: 100;
+    opacity: 0;
   }
-  &::after {
-    right: 0;
-    border-right-color: var(--border);
+  12% {
+    opacity: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+    opacity: 0;
   }
 }
