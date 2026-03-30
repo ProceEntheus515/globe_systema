@@ -1,5 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
-import Globe from 'react-globe.gl';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import HolographicMap2D from './components/HolographicMap2D';
 import GlobeErrorBoundary from './components/GlobeErrorBoundary';
 import ViewModeSwitch from './components/ViewModeSwitch';
@@ -21,6 +20,7 @@ export default function App() {
   const dnsSequenceRef = useRef(0);
   const routeCacheRef = useRef([]);
   const lastHexClickTimestampRef = useRef(0);
+  const hasCenteredRef = useRef(false);
 
   const [countries, setCountries] = useState({ features: [] });
   const [selectedHex, setSelectedHex] = useState(null);
@@ -37,6 +37,62 @@ export default function App() {
   const [viewMode, setViewMode] = useState('globe3d');
   const [mountedScenes, setMountedScenes] = useState({ globe3d: true, map2d: false });
   const [globeInstanceKey, setGlobeInstanceKey] = useState(0);
+  const [GlobeComponent, setGlobeComponent] = useState(null);
+
+  const applyGlobeRuntimeConfig = useCallback(() => {
+    if (!globeRef.current) return false;
+
+    if (typeof globeRef.current.controls === 'function') {
+      const controls = globeRef.current.controls();
+      controls.autoRotate = isAutoRotateEnabled;
+      controls.autoRotateSpeed = 0.5;
+    }
+
+    if (!hasCenteredRef.current && countries?.features?.length > 0) {
+      globeRef.current.pointOfView(
+        { lat: HOME_RESOLVER_COORDINATE.lat, lng: HOME_RESOLVER_COORDINATE.lng, altitude: 1.8 },
+        2500
+      );
+      hasCenteredRef.current = true;
+    }
+
+    if (typeof globeRef.current.globeMaterial === 'function') {
+      const globeMaterial = globeRef.current.globeMaterial();
+      if (globeMaterial?.color) {
+        globeMaterial.color.set('#000b18');
+        globeMaterial.wireframe = false;
+        globeMaterial.transparent = false;
+      }
+    }
+
+    return true;
+  }, [countries, isAutoRotateEnabled]);
+
+  useEffect(() => {
+    let isMounted = true;
+
+    const loadGlobeWithTimerCompatibility = async () => {
+      const threeModule = await import('three');
+      if (threeModule?.Timer) {
+        // Compatibilidad explícita para evitar warnings de Clock deprecado en dependencias del globo.
+        const threeCompatNamespace = { ...threeModule, Clock: threeModule.Timer };
+        threeCompatNamespace.THREE = threeCompatNamespace;
+        globalThis.THREE = threeCompatNamespace;
+      }
+
+      const globeModule = await import('react-globe.gl');
+      if (!isMounted) return;
+      setGlobeComponent(() => globeModule.default);
+    };
+
+    loadGlobeWithTimerCompatibility().catch((error) => {
+      console.error('No se pudo cargar react-globe.gl con compatibilidad Timer:', error);
+    });
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!document.getElementById('cyber-styles')) {
@@ -84,21 +140,6 @@ export default function App() {
     fetchCountriesGeoJson()
       .then((data) => {
         setCountries(data);
-        if (!globeRef.current) return;
-        globeRef.current.pointOfView(
-          { lat: HOME_RESOLVER_COORDINATE.lat, lng: HOME_RESOLVER_COORDINATE.lng, altitude: 1.8 },
-          2500
-        );
-
-        if (typeof globeRef.current.globeMaterial !== 'function') {
-          return;
-        }
-
-        const globeMaterial = globeRef.current.globeMaterial();
-        if (!globeMaterial || !globeMaterial.color) return;
-        globeMaterial.color.set('#000b18');
-        globeMaterial.wireframe = false;
-        globeMaterial.transparent = false;
       })
       .catch((err) => console.warn('Error cargando GeoJSON (normal tras muchos hot-reloads):', err));
   }, []);
@@ -167,11 +208,25 @@ export default function App() {
   }, [viewMode]);
 
   useEffect(() => {
-    if (!globeRef.current) return;
-    const controls = globeRef.current.controls();
-    controls.autoRotate = isAutoRotateEnabled;
-    controls.autoRotateSpeed = 0.5;
-  }, [isAutoRotateEnabled, globeInstanceKey]);
+    if (viewMode !== 'globe3d') return;
+
+    let attempts = 0;
+    const maxAttempts = 30;
+    const retryIntervalId = setInterval(() => {
+      attempts += 1;
+      const didApply = applyGlobeRuntimeConfig();
+      if (didApply || attempts >= maxAttempts) {
+        clearInterval(retryIntervalId);
+      }
+    }, 80);
+
+    return () => clearInterval(retryIntervalId);
+  }, [applyGlobeRuntimeConfig, globeInstanceKey, GlobeComponent, viewMode]);
+
+  useEffect(() => {
+    // Cuando remonta una nueva instancia del globo permitimos recentrado inicial una sola vez.
+    hasCenteredRef.current = false;
+  }, [globeInstanceKey]);
 
   const shouldIgnoreImmediateClear = () => Date.now() - lastHexClickTimestampRef.current < 180;
 
@@ -250,82 +305,85 @@ export default function App() {
       {mountedScenes.globe3d ? (
         <div className={`scene-layer ${viewMode === 'globe3d' ? 'is-visible' : 'is-hidden'}`}>
           <GlobeErrorBoundary key={`boundary-${globeInstanceKey}`}>
-            <Globe
-          key={`globe-${globeInstanceKey}`}
-          ref={globeRef}
-          ringsData={[HOME_RESOLVER_COORDINATE]}
-          ringColor={() => '#00ff88'}
-          ringMaxRadius={2}
-          ringPropagationSpeed={1}
-          ringRepeatPeriod={800}
-          globeImageUrl="//unpkg.com/three-globe/example/img/earth-night.jpg"
-          showGraticules={true}
-          polygonsData={countries.features}
-          polygonAltitude={0.001}
-          polygonCapColor={() => 'rgba(0, 10, 20, 0.7)'}
-          polygonSideColor={() => 'rgba(0, 50, 100, 0.1)'}
-          polygonStrokeColor={() => 'rgba(0, 100, 255, 0.8)'}
-          onPolygonClick={clearSelectedHex}
-          hexBinPointsData={hexData}
-          hexBinPointWeight="weight"
-          hexBinResolution={2}
-          hexMargin={0.3}
-          hexTopColor={(hex) => {
-            const weight = hex.sumWeight;
-            if (weight >= 190) return '#ff0033';
-            if (weight >= 100) return '#ff8800';
-            if (weight >= 50) return '#ffff00';
-            return 'rgba(0, 255, 120, 0.7)';
-          }}
-          hexSideColor={(hex) => {
-            const weight = hex.sumWeight;
-            if (weight >= 190) return 'rgba(255, 0, 50, 0.4)';
-            if (weight >= 100) return 'rgba(255, 136, 0, 0.3)';
-            if (weight >= 50) return 'rgba(255, 255, 0, 0.2)';
-            return 'rgba(0, 255, 120, 0.1)';
-          }}
-          hexAltitude={(hex) => Math.min(hex.sumWeight * 0.001, 0.19)}
-          hexBinMerge={false}
-          hexTransitionDuration={0}
-          onHexBinClick={(hex) => {
-            handleHexSelect({
-              lat: hex.points[0].lat,
-              lng: hex.points[0].lng,
-              weight: hex.sumWeight
-            });
-          }}
-          onGlobeClick={clearSelectedHex}
-          htmlElementsData={selectedHex ? [selectedHex] : []}
-          htmlLat="lat"
-          htmlLng="lng"
-          htmlAltitude={0.015}
-          htmlElement={(data) => {
-            const element = document.createElement('div');
-            element.style.cssText = 'position:relative; pointer-events:none; z-index:1000;';
-            element.innerHTML = `
-              <div style="position:absolute; bottom:0; left:0;">
-                <div style="position:absolute; bottom:0; left:0; width:2px; height:100px; background:#00ffff; transform-origin:bottom; animation:growArm 0.35s cubic-bezier(0.1,1,0.1,1) forwards; box-shadow:0 0 8px #00ffff;"></div>
-                <div style="position:absolute; bottom:88px; left:12px; transform-origin:top left; transform:scaleX(0) scaleY(0.01); animation:openBox 0.45s ease-out 0.35s forwards; background:rgba(0,5,15,0.9); border:1px solid #00ffff; border-left:3px solid #ff0055; padding:14px 16px; box-shadow:0 4px 20px rgba(0,255,255,0.2);">
-                  <div style="opacity:0; animation:revealText 0.4s ease-out 0.8s forwards; white-space:nowrap; font-family:monospace; font-size:13px; line-height:1.7; color:#00ffff;">
-                    <b style="color:#fff; font-size:14px;">&gt; INTERCEPTACION TACTICA</b><br/>
-                    <span style="color:#ff0055;">ID CLUSTER&nbsp;:</span> SEC-${Math.abs(Math.round(data.lat))}-${Math.abs(Math.round(data.lng))}-${String(data.id).slice(-4)}<br/>
-                    <span style="color:#ff0055;">NIVEL&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;:</span> <span style="color:${data.weight >= 190 ? '#ff0033' : '#ffff00'}">${data.weight >= 190 ? 'CRITICO' : 'ELEVADO'}</span><br/>
-                    <span style="color:#ff0055;">DENSIDAD&nbsp;&nbsp;&nbsp;:</span> <b style="color:#00ffff;">${Math.round(data.weight)} PKT/s</b>
-                  </div>
-                </div>
-              </div>
-            `;
-            return element;
-          }}
-          arcsData={arcsData}
-          arcColor="color"
-          arcStroke="stroke"
-          arcDashLength="dashLength"
-          arcDashGap={1.4}
-          arcDashInitialGap="dashStart"
-          arcDashAnimateTime={1000}
-          arcAltitude="altitude"
-            />
+            {GlobeComponent ? (
+              <GlobeComponent
+                key={`globe-${globeInstanceKey}`}
+                ref={globeRef}
+                ringsData={[HOME_RESOLVER_COORDINATE]}
+                ringColor={() => '#00ff88'}
+                ringMaxRadius={2}
+                ringPropagationSpeed={1}
+                ringRepeatPeriod={800}
+                globeImageUrl="//unpkg.com/three-globe/example/img/earth-night.jpg"
+                showGraticules={true}
+                polygonsData={countries.features}
+                polygonAltitude={0.001}
+                polygonCapColor={() => 'rgba(0, 10, 20, 0.7)'}
+                polygonSideColor={() => 'rgba(0, 50, 100, 0.1)'}
+                polygonStrokeColor={() => 'rgba(0, 100, 255, 0.8)'}
+                onPolygonClick={clearSelectedHex}
+                hexBinPointsData={hexData}
+                hexBinPointWeight="weight"
+                hexBinResolution={2}
+                hexMargin={0.3}
+                hexTopColor={(hex) => {
+                  const weight = hex.sumWeight;
+                  if (weight >= 190) return '#ff0033';
+                  if (weight >= 100) return '#ff8800';
+                  if (weight >= 50) return '#ffff00';
+                  return 'rgba(0, 255, 120, 0.7)';
+                }}
+                hexSideColor={(hex) => {
+                  const weight = hex.sumWeight;
+                  if (weight >= 190) return 'rgba(255, 0, 50, 0.4)';
+                  if (weight >= 100) return 'rgba(255, 136, 0, 0.3)';
+                  if (weight >= 50) return 'rgba(255, 255, 0, 0.2)';
+                  return 'rgba(0, 255, 120, 0.1)';
+                }}
+                hexAltitude={(hex) => Math.min(hex.sumWeight * 0.001, 0.19)}
+                hexBinMerge={false}
+                hexTransitionDuration={0}
+                onHexBinClick={(hex) => {
+                  handleHexSelect({
+                    lat: hex.points[0].lat,
+                    lng: hex.points[0].lng,
+                    weight: hex.sumWeight
+                  });
+                }}
+                onGlobeClick={clearSelectedHex}
+                htmlElementsData={selectedHex ? [selectedHex] : []}
+                htmlLat="lat"
+                htmlLng="lng"
+                htmlAltitude={0.015}
+                htmlElement={(data) => {
+                  const element = document.createElement('div');
+                  element.style.cssText = 'position:relative; pointer-events:none; z-index:1000;';
+                  element.innerHTML = `
+                    <div style="position:absolute; bottom:0; left:0;">
+                      <div style="position:absolute; bottom:0; left:0; width:2px; height:100px; background:#00ffff; transform-origin:bottom; animation:growArm 0.35s cubic-bezier(0.1,1,0.1,1) forwards; box-shadow:0 0 8px #00ffff;"></div>
+                      <div style="position:absolute; bottom:88px; left:12px; transform-origin:top left; transform:scaleX(0) scaleY(0.01); animation:openBox 0.45s ease-out 0.35s forwards; background:rgba(0,5,15,0.9); border:1px solid #00ffff; border-left:3px solid #ff0055; padding:14px 16px; box-shadow:0 4px 20px rgba(0,255,255,0.2);">
+                        <div style="opacity:0; animation:revealText 0.4s ease-out 0.8s forwards; white-space:nowrap; font-family:monospace; font-size:13px; line-height:1.7; color:#00ffff;">
+                          <b style="color:#fff; font-size:14px;">&gt; INTERCEPTACION TACTICA</b><br/>
+                          <span style="color:#ff0055;">ID CLUSTER&nbsp;:</span> SEC-${Math.abs(Math.round(data.lat))}-${Math.abs(Math.round(data.lng))}-${String(data.id).slice(-4)}<br/>
+                          <span style="color:#ff0055;">NIVEL&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;:</span> <span style="color:${data.weight >= 190 ? '#ff0033' : '#ffff00'}">${data.weight >= 190 ? 'CRITICO' : 'ELEVADO'}</span><br/>
+                          <span style="color:#ff0055;">DENSIDAD&nbsp;&nbsp;&nbsp;:</span> <b style="color:#00ffff;">${Math.round(data.weight)} PKT/s</b>
+                        </div>
+                      </div>
+                    </div>
+                  `;
+                  return element;
+                }}
+                arcsData={arcsData}
+                arcColor="color"
+                arcStroke="stroke"
+                arcDashLength="dashLength"
+                arcDashGap={1.4}
+                arcDashInitialGap="dashStart"
+                arcDashAnimateTime={1000}
+                arcAltitude="altitude"
+                onGlobeReady={applyGlobeRuntimeConfig}
+              />
+            ) : null}
           </GlobeErrorBoundary>
         </div>
       ) : null}
